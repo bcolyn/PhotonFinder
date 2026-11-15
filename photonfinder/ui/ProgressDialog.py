@@ -17,12 +17,12 @@ class ProgressDialog(QDialog, Ui_ProgressDialog):
         self.task.finished.connect(self.on_finished)
         self.task.message.connect(self.label.setText)
         self.task.error.connect(self.on_error)
-        self.buttonBox.rejected.connect(self.on_cancel)
 
-    def on_cancel(self):
+    def reject(self):
+        # Cancel button, Esc and the window close button all land here.
         if self.task:
             self.task.cancel()
-        self.reject()
+        super().reject()
 
     def on_finished(self):
         self.accept()

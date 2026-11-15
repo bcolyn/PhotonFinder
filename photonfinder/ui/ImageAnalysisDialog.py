@@ -102,3 +102,10 @@ class ImageAnalysisDialog(QDialog):
             self._task.cancel()
             self._task = None
         super().closeEvent(event)
+
+    def reject(self):
+        # Esc lands here, and QDialog.reject() closes without a closeEvent: cancel here too.
+        if self._task:
+            self._task.cancel()
+            self._task = None
+        super().reject()

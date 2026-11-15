@@ -8,6 +8,37 @@ from photonfinder.library_query import RESULT_COLUMNS
 from PySide6.QtWidgets import QStyle, QTableView, QMenu, QInputDialog, QMessageBox, QDialog, QVBoxLayout, QListWidget, QPushButton, QDialogButtonBox, QHBoxLayout
 
 
+class DialogKeysMixin:
+    """Dialog keys for a top-level QWidget/QMainWindow, as a QDialog has them: Esc closes,
+    Enter clicks the default button -- a push button set as default, else the accept-role
+    button (Save, OK) of a button box. List it before the Qt base class. A key press only
+    reaches the window when no child took it, so an open cell editor keeps its own keys."""
+
+    def keyPressEvent(self, event):
+        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if event.key() == Qt.Key.Key_Escape and not event.modifiers():
+            self.close()
+            return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not modifiers:
+            button = self._enter_button()
+            if button is not None:
+                button.click()
+                return
+        super().keyPressEvent(event)
+
+    def _enter_button(self) -> QPushButton | None:
+        usable = [b for b in self.findChildren(QPushButton) if b.isVisible() and b.isEnabled()]
+        for button in usable:
+            if button.isDefault():
+                return button
+        for box in self.findChildren(QDialogButtonBox):
+            for button in box.buttons():
+                if (button in usable
+                        and box.buttonRole(button) == QDialogButtonBox.ButtonRole.AcceptRole):
+                    return button
+        return None
+
+
 def create_colored_svg_icon(svg_path: str, size: QSize, color, add_slash=False) -> QIcon:
     renderer = QSvgRenderer(svg_path)
     pixmap = QPixmap(size)

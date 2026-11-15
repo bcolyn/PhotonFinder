@@ -17,10 +17,11 @@ from photonfinder.core import ApplicationContext
 from photonfinder.models import SearchCriteria
 from photonfinder.ui.BackgroundLoader import BackgroundLoaderBase
 from photonfinder.ui.TelescopiusCompareDialog import TableWidgetMixin
+from photonfinder.ui.common import DialogKeysMixin
 from photonfinder.ui.generated.TargetObjectReportWindow_ui import Ui_TargetObjectReportWindow
 
 
-class TargetObjectReportWindow(QMainWindow, Ui_TargetObjectReportWindow, TableWidgetMixin):
+class TargetObjectReportWindow(DialogKeysMixin, QMainWindow, Ui_TargetObjectReportWindow, TableWidgetMixin):
 
     def __init__(self, context: ApplicationContext, parent=None):
         super(TargetObjectReportWindow, self).__init__(parent)

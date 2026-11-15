@@ -18,11 +18,11 @@ from astropy.coordinates import SkyCoord
 from photonfinder import library_query
 from photonfinder.core import ApplicationContext, Change
 from photonfinder.models import Project, File, LibraryRoot, ProjectFile, Image, hp, RootAndPath, FileWCS,     first_image_of_file
-from photonfinder.ui.common import _format_timestamp
+from photonfinder.ui.common import _format_timestamp, DialogKeysMixin
 from photonfinder.ui.generated.ProjectEditDialog_ui import Ui_ProjectEditDialog
 
 
-class ProjectEditDialog(QWidget, Ui_ProjectEditDialog):
+class ProjectEditDialog(DialogKeysMixin, QWidget, Ui_ProjectEditDialog):
     writer_window_label = "Edit Project"  # see MainWindow._database_switch_blockers
     project_files: List[ProjectFile]
     links_to_delete: Set[ProjectFile]

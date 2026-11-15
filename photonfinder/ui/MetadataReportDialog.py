@@ -103,9 +103,8 @@ class MetadataReportDialog(QDialog, Ui_MetadataReportDialog):
         self.selectedItemsListWidget.model().rowsRemoved.connect(self._update_button_states)
         self.selectedItemsListWidget.model().modelReset.connect(self._update_button_states)
 
-        # accept and cancel
+        # accept; Cancel is wired to reject() in the .ui
         self.buttonBox.accepted.connect(self.start_export)
-        self.buttonBox.rejected.connect(self.cancel_export)
 
     def _initialize_dialog(self):
         """Initialize the dialog with default values and populate combo boxes."""
@@ -344,15 +343,15 @@ class MetadataReportDialog(QDialog, Ui_MetadataReportDialog):
         else:
             return 'tsv'
 
-    def cancel_export(self):
-        """Cancel the export process."""
+    def reject(self):
+        """Cancel button, Esc and the window close button all land here: stop the export."""
         if self.worker:
             self.worker.cancel()
-        self.reject()
+        super().reject()
 
     def on_error(self, error_message):
         QMessageBox.critical(self, "Error", error_message)
-        self.cancel_export()
+        self.reject()
 
     def start_export(self):
         if self.export_running():

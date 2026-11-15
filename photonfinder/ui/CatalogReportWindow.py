@@ -14,6 +14,7 @@ from photonfinder.formatting import _format_dec, _format_ra
 from photonfinder.custom_catalog import CatalogImportError
 from photonfinder.models import SearchCriteria, CatalogEntry, RootAndPath
 from photonfinder.ui.BackgroundLoader import BackgroundLoaderBase
+from photonfinder.ui.common import DialogKeysMixin
 from photonfinder.ui.generated.CatalogReportWindow_ui import Ui_CatalogReportWindow
 
 _GREEN = QBrush(QColor(0, 160, 0))
@@ -71,7 +72,7 @@ class CatalogReportLoader(BackgroundLoaderBase):
 _FILE_DATA_ROLE = Qt.ItemDataRole.UserRole
 
 
-class CatalogReportWindow(QMainWindow, Ui_CatalogReportWindow):
+class CatalogReportWindow(DialogKeysMixin, QMainWindow, Ui_CatalogReportWindow):
 
     def __init__(self, context: ApplicationContext, search_panel, parent=None):
         super().__init__(parent)
@@ -97,6 +98,7 @@ class CatalogReportWindow(QMainWindow, Ui_CatalogReportWindow):
         self.treeWidget.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.filterEdit.textChanged.connect(self._apply_text_filter)
         self.saveButton.clicked.connect(self._save_report)
+        self.saveButton.setDefault(True)  # Enter saves, see DialogKeysMixin
 
         custom_menu = QMenu(self.customButton)
         custom_menu.addAction("Import CSV…", self._import_custom_catalog)
@@ -307,6 +309,12 @@ class CatalogReportWindow(QMainWindow, Ui_CatalogReportWindow):
         if menu.exec(self.treeWidget.viewport().mapToGlobal(pos)) == action:
             root_id, root_label, file_dir, file_name, obj_name = data
             self._open_in_new_tab(root_id, root_label, file_dir, file_name, obj_name)
+
+    def _enter_button(self):
+        # The filter applies as you type: Enter there is a habit, not a request to save.
+        if self.focusWidget() is self.filterEdit:
+            return None
+        return super()._enter_button()
 
     def _save_report(self):
         if not self._matches_map:
