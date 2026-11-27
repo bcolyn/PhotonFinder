@@ -26,6 +26,7 @@ PhotonFinder (also known as AstroFileManager) is designed to help astronomers an
 
 ### Advanced Tools
 - **Batch Plate Solving** - Automated plate solving using ASTAP, Astrometry.net, solve-field installed under WSL ([setup guide](solve-field-wsl.md)), or Seti Astro Suite Pro's Gaia solver ([setup guide](saspro-solver.md))
+- **Aberration Inspector** - The image viewer can show an image's corners, edge midpoints and centre side by side, to check star shapes for tilt, coma or field curvature ([details](menu-items.md#aberration-inspector))
 - **Calibration Frame Matching** - Find matching calibration files (darks, flats) for your light frames
 - **Data Export** - Export LIGHT files with calibration data for easy import into stacking programs
 - **File Management** - Find files used in processing and identify unprocessed data

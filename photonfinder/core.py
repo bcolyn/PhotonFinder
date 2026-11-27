@@ -711,6 +711,7 @@ class Settings:
         ("compress_level", "compress_level", 9, int),
         ("obs_timezone", "obs_timezone", "", str),
         ("annotation_mag_limit", "annotation_mag_limit", 19.0, float),
+        ("aberration_panel_size", "aberration_panel_size", 256, int),
         ("quality_diagnosis_settings", "quality_diagnosis_settings", "", str),
         # QMainWindow.saveGeometry()/saveState() as base64: a str reads back the same from
         # the registry and from an INI file.

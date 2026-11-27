@@ -330,3 +330,44 @@ def test_a_layer_of_another_size_counts_as_unsolved(qtbot, context, draco_rows):
     assert not viewer._layer_is_solved(5, 4)
     viewer._current_hdu = 0
     assert viewer._layer_is_solved(5, 4), "the first image is the solved one"
+
+
+def test_the_aberration_mosaic_follows_navigation_and_maps_hover_to_the_image(qtbot, context, fits_files):
+    from PySide6.QtCore import Qt
+    _a, b, c = fits_files
+    viewer = _plain_viewer(qtbot, context)
+    viewer.set_nav_context(_NavPanel(fits_files), 2, [0, 1, 2])
+    viewer.load_file(c)  # 24x24: panels shrink to 8 px
+    qtbot.waitUntil(lambda: _settled(viewer))
+
+    qtbot.keyClick(viewer, Qt.Key.Key_A)
+    assert viewer._aberration_btn.isChecked()
+    assert (viewer._canvas._image_w, viewer._canvas._image_h) == (3 * 8 + 8, 3 * 8 + 8)
+
+    viewer._on_pixel_hover(3 * 8 + 8 - 1, 0)  # the top right corner panel
+    assert viewer._pixel_label.text().startswith("x=23, y=0:")
+    viewer._on_pixel_hover(9, 0)  # a gap
+    assert viewer._pixel_label.text() == ""
+
+    viewer._nav_prev()  # b, 16x16: still a mosaic, of 5 px panels
+    qtbot.waitUntil(lambda: _settled(viewer) and viewer.windowTitle().endswith("b.fits"))
+    assert viewer._aberration_btn.isChecked()
+    assert viewer._canvas._image_w == 3 * 5 + 8
+
+    qtbot.keyClick(viewer, Qt.Key.Key_A)
+    assert viewer._canvas._image_w == 16
+
+
+def test_annotations_pause_while_the_aberration_mosaic_is_shown(qtbot, context, fits_files):
+    viewer = _plain_viewer(qtbot, context)
+    viewer.load_file(fits_files[0])
+    qtbot.waitUntil(lambda: _settled(viewer))
+    viewer._annotate_btn.setChecked(True)
+
+    viewer._aberration_btn.setChecked(True)
+    assert not viewer._annotate_btn.isChecked()
+    assert not viewer._annotate_btn.isEnabled()
+
+    viewer._aberration_btn.setChecked(False)
+    assert viewer._annotate_btn.isChecked()
+    assert viewer._annotate_btn.isEnabled()

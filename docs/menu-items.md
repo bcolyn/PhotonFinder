@@ -168,6 +168,18 @@ Some menu items are context-sensitive and will be enabled or disabled based on t
 - **Calibration frame matching** tools are only enabled when appropriate files are selected
 - Other menu items may have specific requirements or states that affect their availability
 
+## Image Viewer
+
+### Aberration Inspector
+
+**Aberration** in the viewer's toolbar, or the **A** key, replaces the image with a 3×3 mosaic: the four corners, the four edge midpoints and the centre, side by side, so star shapes across the field can be compared at a glance for tilt, coma or field curvature. Press it again to return to the full image.
+
+- The panels are cut from the image as it is shown, so stretch, debayer and a locked stretch apply to them as usual.
+- The list next to the button sets each panel's size in image pixels (128 to 512, remembered). An image too small for three panels of that size across gets smaller panels.
+- The mosaic stays on while you move to the next or previous image or blink, and zoom and pan work on it as on the image. Hovering a panel shows the image coordinates and values of the pixel under the cursor.
+- Double-click a panel to go back to the full image at 100%, centred on that part of it.
+- Catalog annotations are hidden while the mosaic is shown, and come back when you leave it.
+
 ## Keyboard Shortcuts
 
 Many menu items support keyboard shortcuts (indicated by the & symbol in the menu text):

@@ -250,7 +250,8 @@ class CatalogAnnotationItem(QGraphicsObject):
 
 class ImageCanvas(QGraphicsView):
     """Pan/zoom image display widget."""
-    pixel_hovered = Signal(int, int)  # image x, y
+    pixel_hovered = Signal(int, int)  # scene x, y
+    scene_double_clicked = Signal(float, float)  # scene x, y
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -324,6 +325,12 @@ class ImageCanvas(QGraphicsView):
                     return
         super().mousePressEvent(event)
 
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._pixmap_item:
+            sp = self.mapToScene(event.pos())
+            self.scene_double_clicked.emit(sp.x(), sp.y())
+        super().mouseDoubleClickEvent(event)
+
     def mouseMoveEvent(self, event):
         if self._pixmap_item:
             scene_pos = self.mapToScene(event.pos())
@@ -364,6 +371,12 @@ class ImageViewerWindow(QMainWindow):
         self._is_picture: bool = False
         self._display_src: np.ndarray | None = None  # post-debayer uint16, for hover
         self._display_buffer: np.ndarray | None = None  # keeps buffer alive for QImage
+        # Aberration inspector: while on, the canvas shows a 3x3 mosaic of the display image,
+        # whose panels map mosaic positions back to image pixels. Annotations are off meanwhile;
+        # _annotate_before_mosaic turns them back on when it ends.
+        self._mosaic_panels: list | None = None
+        self._mosaic_buffer: np.ndarray | None = None
+        self._annotate_before_mosaic: bool = False
         self._fitted = False
         self._pending_process = False
         self._load_worker: ImageLoadWorker | None = None
@@ -419,6 +432,8 @@ class ImageViewerWindow(QMainWindow):
         self._annotate_btn: QPushButton | None = None
         self._annotate_action = None      # QAction from addWidget — used for setVisible
         self._metadata_btn: QPushButton | None = None
+        self._aberration_btn: QPushButton | None = None
+        self._panel_size_combo: QComboBox | None = None
         self._preload_worker: PreloadWorker | None = None
 
         self._build_ui()
@@ -430,6 +445,7 @@ class ImageViewerWindow(QMainWindow):
     def _build_ui(self):
         self._canvas = ImageCanvas(self)
         self._canvas.pixel_hovered.connect(self._on_pixel_hover)
+        self._canvas.scene_double_clicked.connect(self._on_canvas_double_clicked)
 
         self._catalog_tree = QTreeWidget()
         self._catalog_tree.setHeaderLabels(["Object", "Also known as", "Mag", "Size"])
@@ -639,6 +655,27 @@ class ImageViewerWindow(QMainWindow):
         fit_btn.setFixedWidth(36)
         fit_btn.clicked.connect(self._canvas.fit_in_view)
         view_tb.addWidget(fit_btn)
+
+        view_tb.addSeparator()
+
+        # --- Aberration inspector ---
+        from photonfinder.aberration import PANEL_SIZES
+        self._aberration_btn = QPushButton("Aberration")
+        self._aberration_btn.setCheckable(True)
+        self._aberration_btn.setToolTip(
+            "Show the corners, edge midpoints and centre side by side (A); "
+            "double-click a panel to see it in the full image")
+        self._aberration_btn.toggled.connect(self._on_aberration_toggled)
+        view_tb.addWidget(self._aberration_btn)
+
+        self._panel_size_combo = QComboBox()
+        for size in PANEL_SIZES:
+            self._panel_size_combo.addItem(f"{size} px", size)
+        self._panel_size_combo.setCurrentIndex(
+            max(self._panel_size_combo.findData(self._stored_panel_size()), 0))
+        self._panel_size_combo.setToolTip("Size of each aberration panel, in image pixels")
+        self._panel_size_combo.currentIndexChanged.connect(self._on_panel_size_changed)
+        view_tb.addWidget(self._panel_size_combo)
 
         # --- Status bar ---
         sb = QStatusBar()
@@ -899,6 +936,8 @@ class ImageViewerWindow(QMainWindow):
             self._nav_last()
         elif key == Qt.Key.Key_Delete:
             self._mark_current_as_bad()
+        elif key == Qt.Key.Key_A and not event.modifiers():
+            self._aberration_btn.toggle()
         else:
             super().keyPressEvent(event)
 
@@ -1615,6 +1654,10 @@ class ImageViewerWindow(QMainWindow):
             return
         was_annotating = bool(self._annotate_btn and self._annotate_btn.isChecked()) or self._pending_annotate
         self._pending_annotate = False
+        if self._aberration_btn.isChecked():
+            # The mosaic has no annotations: they come back when it is turned off.
+            self._annotate_before_mosaic |= was_annotating
+            was_annotating = False
         self._clear_annotations()
         if was_annotating:
             self._annotate_btn.blockSignals(True)
@@ -1628,16 +1671,7 @@ class ImageViewerWindow(QMainWindow):
         self._is_loading = False
         self._update_nav_state()
 
-        h, w = self._display_buffer.shape[:2]
-        if self._display_buffer.ndim == 2:
-            img = QImage(self._display_buffer.data, w, h, w,
-                         QImage.Format.Format_Grayscale8)
-        else:
-            img = QImage(self._display_buffer.data, w, h, w * 3,
-                         QImage.Format.Format_RGB888)
-
-        pixmap = QPixmap.fromImage(img)
-        self._canvas.set_pixmap(pixmap, w, h)
+        self._show_display()
 
         if not self._fitted:
             self._canvas.fit_in_view()
@@ -1646,6 +1680,7 @@ class ImageViewerWindow(QMainWindow):
         if was_annotating and self._annotate_btn:
             self._annotate_btn.setChecked(True)
 
+        h, w = self._display_buffer.shape[:2]
         name = Path(self._filename).name if self._filename else ""
         self.statusBar().showMessage(f"{name}  |  {w}×{h}")
 
@@ -1659,9 +1694,80 @@ class ImageViewerWindow(QMainWindow):
     # Private: pixel info
     # ------------------------------------------------------------------
 
+    def _show_display(self):
+        """Put the display image on the canvas: as it is, or as its aberration mosaic."""
+        if self._display_buffer is None:
+            return
+        if self._aberration_btn.isChecked():
+            from photonfinder.aberration import build_mosaic
+            mosaic, self._mosaic_panels = build_mosaic(self._display_buffer, self._panel_size())
+            self._mosaic_buffer = shown = np.ascontiguousarray(mosaic)
+        else:
+            self._mosaic_panels = None
+            self._mosaic_buffer = None
+            shown = self._display_buffer
+        h, w = shown.shape[:2]
+        if shown.ndim == 2:
+            img = QImage(shown.data, w, h, w, QImage.Format.Format_Grayscale8)
+        else:
+            img = QImage(shown.data, w, h, w * 3, QImage.Format.Format_RGB888)
+        self._canvas.set_pixmap(QPixmap.fromImage(img), w, h)
+
+    # ------------------------------------------------------------------
+    # Private: aberration inspector
+    # ------------------------------------------------------------------
+
+    def _stored_panel_size(self) -> int:
+        from photonfinder.aberration import DEFAULT_PANEL_SIZE, PANEL_SIZES
+        size = self._context.settings.get_aberration_panel_size() if self._context else None
+        return size if size in PANEL_SIZES else DEFAULT_PANEL_SIZE
+
+    def _panel_size(self) -> int:
+        return self._panel_size_combo.currentData()
+
+    def _on_panel_size_changed(self, _index: int):
+        if self._context:
+            self._context.settings.set_aberration_panel_size(self._panel_size())
+        if self._aberration_btn.isChecked():
+            self._show_display()
+            self._canvas.fit_in_view()
+
+    def _on_aberration_toggled(self, checked: bool):
+        if checked:
+            self._annotate_before_mosaic = self._annotate_btn.isChecked()
+            if self._annotate_before_mosaic:
+                self._annotate_btn.setChecked(False)
+            self._annotate_btn.setEnabled(False)
+        self._show_display()
+        self._canvas.fit_in_view()
+        if not checked:
+            self._annotate_btn.setEnabled(True)
+            if self._annotate_before_mosaic:
+                self._annotate_before_mosaic = False
+                self._annotate_btn.setChecked(True)
+
+    def _on_canvas_double_clicked(self, x: float, y: float):
+        """Leave the mosaic for the full image at 1:1, centred on the panel double-clicked."""
+        if self._mosaic_panels is None:
+            return
+        from photonfinder.aberration import panel_at
+        panel = panel_at(self._mosaic_panels, x, y)
+        if panel is None:
+            return
+        self._aberration_btn.setChecked(False)
+        self._canvas.set_zoom(1.0)
+        self._canvas.centerOn(*panel.source_centre())
+
     def _on_pixel_hover(self, x: int, y: int):
         if self._display_src is None:
             return
+        if self._mosaic_panels is not None:
+            from photonfinder.aberration import source_pixel
+            pixel = source_pixel(self._mosaic_panels, x, y)
+            if pixel is None:
+                self._pixel_label.clear()
+                return
+            x, y = pixel
         try:
             if self._display_src.ndim == 2:
                 val = self._display_src[y, x] / 65535.0
