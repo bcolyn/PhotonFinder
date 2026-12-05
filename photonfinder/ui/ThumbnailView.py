@@ -47,6 +47,7 @@ class ThumbnailLoader(QObject):
         self._pending: OrderedDict[Hashable, tuple[str, int | None, str | None, object]] = OrderedDict()
         self._in_flight: set = set()
         self._workers = 0
+        self._stopping = False  # set by shutdown: workers stop taking requests and reporting
         self._pixmaps: OrderedDict[Hashable, QPixmap] = OrderedDict()
         self._failed: set = set()
         self._finished.connect(self._on_finished)
@@ -97,8 +98,11 @@ class ThumbnailLoader(QObject):
             return len(self._pending) + len(self._in_flight)
 
     def shutdown(self, timeout_ms: int = 5000):
-        """Drop the queue and wait for the thumbnails being made."""
+        """Drop the queue and wait for the thumbnails being made. A worker still busy after
+        this (a slow file) finishes its thumbnail but no longer reports it: by then the loader
+        may be deleted, and a signal from a deleted object raises in the worker thread."""
         with self._lock:
+            self._stopping = True
             self._pending.clear()
         if not self.pool.waitForDone(timeout_ms):
             logger.warning("Thumbnail workers did not stop in time")
@@ -106,7 +110,7 @@ class ThumbnailLoader(QObject):
     def _next(self):
         """A worker's next request, or None, and then that worker ends."""
         with self._lock:
-            if not self._pending:
+            if self._stopping or not self._pending:
                 self._workers -= 1
                 return None
             key, (path, hdu, image_type, _) = self._pending.popitem(last=False)
@@ -123,7 +127,13 @@ class ThumbnailLoader(QObject):
                 logger.warning("Thumbnail of %s (hdu %s) could not be decoded", path, hdu)
         except Exception as e:
             logger.info("No thumbnail for %s (hdu %s): %s", path, hdu, e)
-        self._finished.emit(key, image)
+        with self._lock:
+            if self._stopping:
+                return
+        try:
+            self._finished.emit(key, image)
+        except RuntimeError:  # the loader was deleted between the check and the emit
+            pass
 
     @Slot(object, object)
     def _on_finished(self, key, image):

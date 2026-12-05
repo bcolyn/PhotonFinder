@@ -159,6 +159,34 @@ def test_the_loader_drops_requests_out_of_view(qapp, tmp_path, m106):
     loader.shutdown()
 
 
+def test_a_thumbnail_finished_after_the_loader_is_gone_is_not_reported(qapp, tmp_path, m106, capfd):
+    """Closing the app while a slow thumbnail is made: shutdown gives up waiting, the loader is
+    deleted, and the worker finishing later must not emit from the deleted loader."""
+    import threading
+
+    import shiboken6
+
+    from photonfinder.ui.ThumbnailView import ThumbnailLoader
+    loader = ThumbnailLoader(tmp_path / "thumbs")
+    started, release = threading.Event(), threading.Event()
+    make = loader.cache.thumbnail
+
+    def slow_thumbnail(*args):
+        started.set()
+        release.wait(5)
+        return make(*args)
+
+    loader.cache.thumbnail = slow_thumbnail
+    loader.request("key", str(m106), None)
+    assert started.wait(5)
+
+    loader.shutdown(timeout_ms=10)  # gives up: the worker is still busy
+    threading.Timer(0.2, release.set).start()
+    shiboken6.delete(loader)  # its pool's destructor waits for the worker
+
+    assert "Signal source has been deleted" not in capfd.readouterr().err
+
+
 def test_a_processed_image_is_not_stretched_again():
     from photonfinder.image_hdus import load_hdu
     from photonfinder.image_processing import normalize_to_uint16
