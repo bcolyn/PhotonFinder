@@ -177,6 +177,27 @@ def test_pages_split_the_files_and_count_them_all(library):
     assert count_files(SearchCriteria()) == 5
 
 
+@pytest.mark.parametrize("sort", [{}, {"sorting_field": "binning"}, {"sorting_field": "gain", "sorting_desc": False}])
+def test_pages_of_rows_with_equal_sort_values_show_each_row_once(library, sort):
+    from photonfinder import library_query
+    criteria = SearchCriteria(**sort)
+    pages = [search_files(criteria, page, 1).rows for page in range(5)]
+    keys = [library_query.image_key(row) for page in pages for row in page]
+    assert sorted(keys) == sorted(library_query.image_key(row) for row in search_files(criteria, 0, 100).rows)
+    assert len(set(keys)) == len(keys) == 5
+
+
+def test_a_page_given_the_total_does_not_count_again(library, monkeypatch):
+    from photonfinder import library_query
+    first = search_files(SearchCriteria(), page=0, page_size=2)
+    monkeypatch.setattr(library_query, "count_files", lambda criteria: pytest.fail("counted again"))
+    second = search_files(SearchCriteria(), page=1, page_size=2, total=first.total)
+    rest = library_query.search_range(SearchCriteria(), 2, 1000, total=first.total)
+    assert (len(second.rows), second.total, second.has_more) == (2, 5, True)
+    assert (len(rest.rows), rest.has_more) == (3, False)
+    assert [r.rowid for r in rest.rows][:2] == [r.rowid for r in second.rows]
+
+
 def test_matching_files_follow_the_criteria_in_the_default_order(library):
     files = matching_files(SearchCriteria(camera="ASI2600"))
     assert [file.name for file in files] == ["dark", "m31_ha", "m42_oiii"]

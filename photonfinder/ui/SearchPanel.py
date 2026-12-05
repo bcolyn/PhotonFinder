@@ -235,7 +235,7 @@ class SearchPanel(QFrame, Ui_SearchPanel):
         if not self.loading_more and self.has_more_results:
             self.loading_more = True
             self.context.status_reporter.update_status("Loading all data for selection...", bulk=True)
-            self.search_results_loader.load_more()
+            self.search_results_loader.load_more(all_remaining=True)
 
     def on_library_tree_ready(self):
         all_libraries_index = self.library_tree_model.index(0, 0, QModelIndex())

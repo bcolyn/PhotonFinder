@@ -11,7 +11,7 @@ from photonfinder.core import ApplicationContext, library_busy_message
 from photonfinder.models import CORE_MODELS, File, Image, LibraryRoot, SearchCriteria, \
     Project, ImageStats
 from photonfinder import library_query
-from photonfinder.library_query import count_distinct_files, search_files
+from photonfinder.library_query import count_distinct_files, search_range
 from photonfinder.image_analysis import analyze_file, ImageAnalysisResult, CALIBRATION_TYPES
 from photonfinder.filesystem import reindex_library
 from photonfinder import local_time, pictures, solve_service
@@ -192,45 +192,57 @@ class SearchResultsLoader(BackgroundLoaderBase):
     # worker thread -> GUI thread: results, page, total, has_more, request id
     _page_ready = Signal(list, int, int, bool, int)
 
+    # Rows per page when loading everything at once (Select All): far fewer queries than scroll
+    # pages, while the grid still takes them in a few steps rather than in one long freeze.
+    LOAD_ALL_PAGE_SIZE = 2000
+
     def __init__(self, context: ApplicationContext):
         super().__init__(context)
         self.page_size = 100
-        self.current_page = 0
+        self.current_page = 0  # the last page asked for: 0 is a new search, then 1, 2, ...
         self.total_results = 0
         self.total_result_files = 0  # the files the total_results rows (images) are in
         self.last_criteria: Optional[SearchCriteria] = None  # snapshot the current search runs on
         self._request_id = 0
         self._in_flight: set[tuple[int, int]] = set()  # (request id, page) not yet delivered
         self._files_by_request: dict[int, int] = {}  # request id -> distinct files, from page 0
+        self._next_offset = 0  # the first row the next page of the current search starts at
+        # The current search's row count, once its first page is in: later pages don't count again.
+        self._known_total: Optional[int] = None
         self._page_ready.connect(self._on_page_ready)
 
-    def search(self, search_criteria, page=0):
-        """Start a search with the given criteria. Page 0 starts a new search, superseding any
-        running one; other pages continue the current search."""
-        if page == 0:
-            if (search_criteria == self.last_criteria
-                    and (self._request_id, 0) in self._in_flight):
-                return  # the same query is already running
-            self._request_id += 1
-            self.last_criteria = copy.deepcopy(search_criteria)
-        elif (self._request_id, page) in self._in_flight:
-            return
-        self.current_page = page
-        self._in_flight.add((self._request_id, page))
-        self.run_in_thread(self._search_task, self.last_criteria, page, self._request_id)
+    def search(self, search_criteria):
+        """Start a search with the given criteria, superseding any running one."""
+        if (search_criteria == self.last_criteria
+                and (self._request_id, 0) in self._in_flight):
+            return  # the same query is already running
+        self._request_id += 1
+        self.last_criteria = copy.deepcopy(search_criteria)
+        self._next_offset = 0
+        self._known_total = None
+        self._start_page(0, self.page_size)
 
-    def load_more(self):
-        """Load the next page of results using the last search criteria."""
+    def load_more(self, all_remaining: bool = False):
+        """Load the next page of the current search; with `all_remaining`, a larger one, for
+        loading every remaining row (the caller keeps asking while there are more)."""
         if self.last_criteria is not None:
-            self.search(self.last_criteria, self.current_page + 1)
+            self._start_page(self.current_page + 1,
+                             max(self.page_size, self.LOAD_ALL_PAGE_SIZE) if all_remaining else self.page_size)
+
+    def _start_page(self, page: int, limit: int):
+        self.current_page = page
+        offset, self._next_offset = self._next_offset, self._next_offset + limit
+        self._in_flight.add((self._request_id, page))
+        self.run_in_thread(self._search_task, self.last_criteria, page, offset, limit, self._known_total,
+                           self._request_id)
 
     def is_running(self) -> bool:
         return bool(self._in_flight)
 
-    def _search_task(self, search_criteria, page, request_id):
+    def _search_task(self, search_criteria, page, offset, limit, known_total, request_id):
         """Background task to search for files matching the criteria."""
         try:
-            results, total, has_more = search_files(search_criteria, page, self.page_size)
+            results, total, has_more = search_range(search_criteria, offset, limit, known_total)
         except Exception as e:
             logging.error(f"Error searching files: {e}", exc_info=True)
             results, total, has_more = [], 0, False
@@ -246,8 +258,8 @@ class SearchResultsLoader(BackgroundLoaderBase):
         self._in_flight.discard((request_id, page))
         if request_id != self._request_id:
             return  # a newer search has started since; its own pages will follow
-        if page == 0 or total:
-            self.total_results = total
+        if page == 0:  # later pages were given this total, so they hold the same
+            self.total_results = self._known_total = total
             self.total_result_files = self._files_by_request.pop(request_id, total)
         self.results_loaded.emit(results, page, self.total_results, has_more)
 

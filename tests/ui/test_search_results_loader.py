@@ -14,11 +14,12 @@ from photonfinder.ui.BackgroundLoader import SearchResultsLoader, GenericControl
 
 
 class _ControlledSearch:
-    """Stands in for search_files. A search on a name in `held` waits until released."""
+    """Stands in for search_range. A search on a name in `held` waits until released."""
 
     def __init__(self):
         self.held: dict[str, threading.Event] = {}
         self.seen: list[tuple[str, int]] = []
+        self.calls: list[tuple[int, int, int | None]] = []  # (offset, limit, total given)
         self.started = threading.Semaphore(0)
 
     def hold(self, name):
@@ -27,9 +28,11 @@ class _ControlledSearch:
     def release(self, name):
         self.held[name].set()
 
-    def __call__(self, criteria, page, page_size):
+    def __call__(self, criteria, offset, limit, total=None):
         name = criteria.object_name
+        page = offset // 100  # the loader's page size
         self.seen.append((name, page))
+        self.calls.append((offset, limit, total))
         self.started.release()
         if name in self.held:
             assert self.held[name].wait(5)
@@ -42,7 +45,7 @@ class _ControlledSearch:
 @pytest.fixture
 def fake_search(monkeypatch):
     fake = _ControlledSearch()
-    monkeypatch.setattr(BackgroundLoader, "search_files", fake)
+    monkeypatch.setattr(BackgroundLoader, "search_range", fake)
     monkeypatch.setattr(BackgroundLoader, "count_distinct_files", lambda criteria: 1000)
     return fake
 
@@ -160,3 +163,36 @@ def test_combo_options_of_a_superseded_refresh_are_dropped(qtbot, context):
     qtbot.wait(50)
 
     assert received == [["new"]]
+
+
+def test_later_pages_reuse_the_first_pages_total(qtbot, loader, fake_search):
+    loader.search(SearchCriteria(object_name="m"))
+    qtbot.waitUntil(lambda: len(loader.received) == 1, timeout=5000)
+    loader.load_more()
+    qtbot.waitUntil(lambda: len(loader.received) == 2, timeout=5000)
+
+    # page 0 counts (no total given); page 1 is handed page 0's count
+    assert fake_search.calls == [(0, 100, None), (100, 100, 1000)]
+
+
+def test_loading_all_remaining_rows_takes_large_pages(qtbot, loader, fake_search):
+    loader.search(SearchCriteria(object_name="m"))
+    qtbot.waitUntil(lambda: len(loader.received) == 1, timeout=5000)
+    loader.load_more(all_remaining=True)
+    qtbot.waitUntil(lambda: len(loader.received) == 2, timeout=5000)
+    loader.load_more()
+    qtbot.waitUntil(lambda: len(loader.received) == 3, timeout=5000)
+
+    big = SearchResultsLoader.LOAD_ALL_PAGE_SIZE
+    assert fake_search.calls[1:] == [(100, big, 1000), (100 + big, 100, 1000)]
+
+
+def test_a_new_search_counts_again(qtbot, loader, fake_search):
+    loader.search(SearchCriteria(object_name="a"))
+    qtbot.waitUntil(lambda: len(loader.received) == 1, timeout=5000)
+    loader.load_more()
+    qtbot.waitUntil(lambda: len(loader.received) == 2, timeout=5000)
+    loader.search(SearchCriteria(object_name="b"))
+    qtbot.waitUntil(lambda: len(loader.received) == 3, timeout=5000)
+
+    assert fake_search.calls[2] == (0, 100, None)

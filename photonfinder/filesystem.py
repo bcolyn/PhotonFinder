@@ -7,6 +7,7 @@ import lzma
 import os
 import shutil
 import stat
+import time
 import typing
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -128,24 +129,46 @@ def update_fits_header_cache(change_list, status_reporter, settings, cancelled=l
     if status_reporter:
         status_reporter.update_status("Updating FITS header cache...")
 
-    # Process new files
-    for file in [*change_list.new_files, *change_list.changed_files]:
-        if cancelled():
-            raise ScanCancelled()
-        _handle_file_metadata_safely(file, status_reporter, settings)
+    _index_files([*change_list.new_files, *change_list.changed_files], status_reporter, settings, cancelled)
 
     # Process removed files
-    for file in change_list.removed_files:
-        try:
-            # Delete any Image objects for this file
-            Image.delete().where(Image.file == file).execute()
-            # Delete the FitsHeader
-            FitsHeader.delete().where(FitsHeader.file == file).execute()
-        except FitsHeader.DoesNotExist:
-            pass
+    with FitsHeader._meta.database.atomic():
+        for file in change_list.removed_files:
+            try:
+                # Delete any Image objects for this file
+                Image.delete().where(Image.file == file).execute()
+                # Delete the FitsHeader
+                FitsHeader.delete().where(FitsHeader.file == file).execute()
+            except FitsHeader.DoesNotExist:
+                pass
 
     if status_reporter:
         status_reporter.update_status("FITS header cache updated.")
+
+
+# Files indexed per transaction during a scan: one commit for many files rather than several per
+# file. Bounded in time as well, as other writers to the library wait while one is open.
+INDEX_BATCH_FILES = 200
+INDEX_BATCH_SECONDS = 1.0
+
+
+def _index_files(files: list, status_reporter, settings, cancelled) -> None:
+    """Index each file's headers, as _handle_file_metadata_safely does, a batch of files per
+    transaction. A file that fails is reported and skipped and the batch goes on, keeping what
+    the file did write, as when each write committed on its own. Cancelling commits what was
+    indexed so far, then raises ScanCancelled."""
+    done = 0
+    while done < len(files):
+        started = time.monotonic()
+        batch_end = min(done + INDEX_BATCH_FILES, len(files))
+        with FitsHeader._meta.database.atomic():
+            while done < batch_end and time.monotonic() - started < INDEX_BATCH_SECONDS:
+                if cancelled():
+                    break
+                _handle_file_metadata_safely(files[done], status_reporter, settings)
+                done += 1
+        if cancelled():  # outside the transaction, so the files indexed so far stay
+            raise ScanCancelled()
 
 
 def _handle_file_metadata_safely(file, status_reporter, settings):
@@ -467,18 +490,16 @@ def check_missing_header_cache(status_reporter, settings, cancelled=lambda: Fals
     if status_reporter:
         status_reporter.update_status("Checking for files without header cache entries...")
 
-    missing_header_files = (File
-                            .select(File)
-                            .join(FitsHeader, JOIN.LEFT_OUTER, on=(File.rowid == FitsHeader.file))
-                            .switch(File)
-                            .join(Image, JOIN.LEFT_OUTER, on=(File.rowid == Image.file))
-                            .where(FitsHeader.rowid.is_null() & Image.rowid.is_null()))
+    # Read in full before writing: a write can't follow an open read on this connection.
+    missing_header_files = list(File
+                                .select(File)
+                                .join(FitsHeader, JOIN.LEFT_OUTER, on=(File.rowid == FitsHeader.file))
+                                .switch(File)
+                                .join(Image, JOIN.LEFT_OUTER, on=(File.rowid == Image.file))
+                                .where(FitsHeader.rowid.is_null() & Image.rowid.is_null()))
 
     # Process these files as new files
-    for file in missing_header_files:
-        if cancelled():
-            raise ScanCancelled()
-        _handle_file_metadata_safely(file, status_reporter, settings)
+    _index_files(missing_header_files, status_reporter, settings, cancelled)
 
     if status_reporter:
         status_reporter.update_status("FITS header cache updated.")

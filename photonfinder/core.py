@@ -462,6 +462,9 @@ class ApplicationContext:
         logging.info(f"Database path: {self.database_path}")
         self.database = LibraryDatabase(self.database_path, pragmas={
             'journal_mode': 'wal',
+            # With WAL, NORMAL syncs the disk at checkpoints instead of at every commit. It keeps
+            # the database consistent; a power cut can lose only the last commits before it.
+            'synchronous': 'normal',
             'cache_size': -1 * 64000,  # 64MB
             'foreign_keys': 1,
             'application_id': 0x46495453,  # FITS

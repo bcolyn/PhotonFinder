@@ -29,6 +29,10 @@ from photonfinder.models import (
 
 # The order of files when the criteria ask for no sort.
 DEFAULT_ORDER = (File.root, File.path, File.name)
+# What orders search rows whose sort values are equal: their file and image, which tell any two
+# rows apart. Without it SQLite may order such rows differently in each page's query, so paging
+# could show a row twice and skip another.
+ROW_TIEBREAK = (File.rowid, Image.hdu)
 
 # The search result columns, in grid order. Each is selected by the search query, sorted on by
 # its key (SearchCriteria.sorting_field, which MCP callers use) or by its position
@@ -236,16 +240,26 @@ class SearchPage(NamedTuple):
     has_more: bool
 
 
-def search_files(criteria: SearchCriteria, page: int = 0, page_size: int = 100) -> SearchPage:
+def search_files(criteria: SearchCriteria, page: int = 0, page_size: int = 100,
+                 total: int | None = None) -> SearchPage:
     """The images matching the criteria, sorted as they ask, one zero-based page at a time.
+
+    `total` is the count_files of these criteria when the caller already has it (from the
+    first page), which spares counting the whole result again for every page.
 
     Raises ValueError for an unknown `sorting_field`.
     """
+    return search_range(criteria, page * page_size, page_size, total)
+
+
+def search_range(criteria: SearchCriteria, offset: int, limit: int, total: int | None = None) -> SearchPage:
+    """`limit` search rows from row `offset` on, as search_files pages them; `total` as there."""
     query, fields = _result_query(criteria)
     query = query.order_by(*_ordering(criteria, fields))
-    total = count_files(criteria)
-    rows = list(query.paginate(page + 1, page_size))
-    return SearchPage(rows, total, (page + 1) * page_size < total)
+    if total is None:
+        total = count_files(criteria)
+    rows = list(query.limit(limit).offset(offset))
+    return SearchPage(rows, total, offset + limit < total)
 
 
 def count_files(criteria: SearchCriteria) -> int:
@@ -277,7 +291,7 @@ def matching_files(criteria: SearchCriteria, *, require_image: bool = False, wit
     A list rather than a query: iterating a query lazily holds a read snapshot open, and once
     anything else commits, every write made from behind it fails with "database is locked".
     """
-    query = _files_query(criteria, require_image, with_header, with_solution).order_by(*DEFAULT_ORDER)
+    query = _files_query(criteria, require_image, with_header, with_solution).order_by(*DEFAULT_ORDER, Image.hdu)
     if page is not None:
         query = query.paginate(page + 1, page_size)
     return list(query)
@@ -484,7 +498,8 @@ def _representatives(criteria: SearchCriteria):
 
 
 def _ordering(criteria: SearchCriteria, fields: list) -> list:
-    """ORDER BY terms: the named sorting_field, else the sorting_index column, else DEFAULT_ORDER."""
+    """ORDER BY terms: the named sorting_field, else the sorting_index column, else DEFAULT_ORDER;
+    then ROW_TIEBREAK, so that pages split one fixed order."""
     if criteria.sorting_field is not None:
         if criteria.sorting_field not in SORTABLE_FIELDS:
             raise ValueError(
@@ -494,10 +509,10 @@ def _ordering(criteria: SearchCriteria, fields: list) -> list:
     elif criteria.sorting_index is not None:
         sort_field = fields[criteria.sorting_index]
     else:
-        return list(DEFAULT_ORDER)
+        return [*DEFAULT_ORDER, *ROW_TIEBREAK]
     # Text sorts ignore case; on a number column the collation has no effect.
     sort_field = sort_field.collate("NOCASE")
-    return [sort_field.desc() if criteria.sorting_desc else sort_field.asc()]
+    return [sort_field.desc() if criteria.sorting_desc else sort_field.asc(), *ROW_TIEBREAK]
 
 
 def _where_criteria(query, criteria: SearchCriteria, exclude=None):
